@@ -1,0 +1,106 @@
+name: Build MEGA Special APK (Multi Account + Liquid Glass)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'patch/**'
+      - 'scripts/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout driver repo (patch overlay)
+        uses: actions/checkout@v4
+
+      - name: Checkout MEGA upstream task/special-build-v15.7
+        uses: actions/checkout@v4
+        with:
+          repository: meganz/android
+          ref: task/special-build-v15.7
+          path: mega
+          fetch-depth: 1
+
+      - name: Apply multi-account + liquid glass patch
+        run: bash scripts/apply_patch.sh "$PWD/mega"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle (dependency + build caching)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Tune Gradle memory for 16GB runner
+        run: sed -i 's/-Xmx10248m/-Xmx6144m/' mega/gradle.properties
+
+      - name: Build APK (gms debug)
+        working-directory: mega
+        run: ./gradlew :app:assembleGmsDebug --stacktrace
+
+      - name: Collect APK
+        run: |
+          APK=$(ls mega/app/build/outputs/apk/gms/debug/*.apk | head -n 1)
+          cp "$APK" mega-special-v15.7-multiaccount-liquidglass.apk
+          ls -lh *.apk
+
+      - name: Upload APK to tmpfiles.org (only if <= 100MB)
+        continue-on-error: true
+        run: |
+          APK="mega-special-v15.7-multiaccount-liquidglass.apk"
+          SIZE=$(stat -c%s "$APK")
+          if [ "$SIZE" -le 104857600 ]; then
+            RESP=$(curl -s -F "file=@${APK}" https://tmpfiles.org/api/v1/upload)
+            echo "tmpfiles response: $RESP"
+            URL=$(echo "$RESP" | jq -r '.data.url // empty' | sed 's|tmpfiles.org/|tmpfiles.org/dl/|')
+            if [ -n "$URL" ]; then
+              echo "TMPFILES_URL=$URL" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "APK is $SIZE bytes (>100MB tmpfiles limit); use the GitHub Release asset instead."
+          fi
+
+      - name: Create GitHub Release with APK
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v15.7-ma-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" "mega-special-v15.7-multiaccount-liquidglass.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "MEGA Special Build v15.7 — Multi Account + Liquid Glass" \
+            --notes "APK debug (gms) of meganz/android task/special-build-v15.7 with: unlimited multi-account (add / switch / batch delete) + Liquid Glass UI. See README.md and AGENTS.md in this repo for details."
+          echo "RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_ENV"
+
+      - name: Report download links (create issue)
+        if: always() && env.RELEASE_URL != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          BODY="Build APK selesai. Link unduh:"
+          BODY+=$'\n\n'
+          BODY+="- **GitHub Release (permanen):** ${RELEASE_URL}"
+          if [ -n "${TMPFILES_URL:-}" ]; then
+            BODY+=$'\n'"- **tmpfiles.org (kedaluwarsa ±60 menit):** ${TMPFILES_URL}"
+          else
+            BODY+=$'\n'"- tmpfiles.org dilewati (APK > 100MB). Pakai asset di Release."
+          fi
+          BODY+=$'\n\n'"_APK debug, flavor gms. Install: izinkan 'install unknown apps'._"
+          gh issue create --repo "$REPO" \
+            --title "[BUILD OK] APK Multi Account + Liquid Glass — $(date -u '+%Y-%m-%d %H:%M UTC')" \
+            --body "$BODY"
