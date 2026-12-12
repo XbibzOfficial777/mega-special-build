@@ -24,7 +24,7 @@ fail() {
   adb logcat -d > "$OUT/logcat-fail.txt" 2>/dev/null || true
   exit 1
 }
-alive() { [ -n "$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r\n ')]"; }
+alive() { [ -n "$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r\n ')" ]; }
 crash_check() {
   local file="$1" phase="$2"
   if grep -q "FATAL EXCEPTION" "$file"; then
