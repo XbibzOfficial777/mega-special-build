@@ -83,6 +83,8 @@ jobs:
 
       - name: Check KVM availability
         run: |
+          sudo -E apt-get -yq --no-install-recommends install cpu-checker > /dev/null 2>&1 || true
+          kvm-ok || true
           ls -la /dev/kvm
 
       - name: Run emulator smoke test (launch, bubble drag, glass panel, monkey)
@@ -92,6 +94,10 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_5
+          # /dev/kvm IS available on GitHub ubuntu runners, but the action's own
+          # detection uses `kvm-ok` which may be missing -> it would disable KVM
+          # (-accel off) and API 34 refuses software emulation. Force KVM on.
+          disable-linux-hardware-acceleration: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none -memory 4096
           disable-animations: true
           emulator-boot-timeout: 900
