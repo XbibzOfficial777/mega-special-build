@@ -94,10 +94,10 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_5
-          # /dev/kvm IS available on GitHub ubuntu runners, but the action's own
-          # detection uses `kvm-ok` which may be missing -> it would disable KVM
-          # (-accel off) and API 34 refuses software emulation. Force KVM on.
-          disable-linux-hardware-acceleration: false
+          # /dev/kvm IS available on GitHub ubuntu runners, but the action's auto
+          # detection wrongly disables KVM (-accel off) and API 34 refuses software
+          # emulation. Force hardware acceleration on.
+          disable-linux-hw-accel: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none -memory 4096
           disable-animations: true
           emulator-boot-timeout: 900
