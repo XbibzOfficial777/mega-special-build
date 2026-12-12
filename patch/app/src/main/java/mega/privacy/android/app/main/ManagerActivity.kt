@@ -1207,17 +1207,47 @@ class ManagerActivity : PasscodeActivity(), NavigationView.OnNavigationItemSelec
             setContent {
                 val themeMode by getThemeMode().collectAsStateWithLifecycle(initialValue = ThemeMode.System)
                 val isDark = themeMode.isDarkMode()
+                val overlayState by accountSwitcherViewModel.state.collectAsStateWithLifecycle()
+                LaunchedEffect(overlayState.isExpanded) {
+                    // The panel can also be opened by tapping the floating glass bubble;
+                    // make sure there is a fresh window snapshot as glass backdrop.
+                    if (overlayState.isExpanded && overlayState.backdrop == null) {
+                        snapshotForGlassBackdrop()
+                    }
+                }
                 if (isMultiAccountPanelVisible) {
                     OriginalTheme(isDark = isDark) {
                         AccountSwitcherRoute(
                             viewModel = accountSwitcherViewModel,
                             isDark = isDark,
-                            onDismiss = { hideMultiAccountPanel() },
                         )
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Freezes the whole window (decor view) into a bitmap used as the liquid glass
+     * backdrop, and records the offset of the overlay inside the window so the glass
+     * samples exactly the pixels that sit behind it.
+     */
+    private fun snapshotForGlassBackdrop() {
+        runCatching {
+            val decorView = window.decorView
+            val backdrop = Bitmap.createBitmap(
+                decorView.width.coerceAtLeast(1),
+                decorView.height.coerceAtLeast(1),
+                Bitmap.Config.ARGB_8888,
+            )
+            decorView.draw(Canvas(backdrop))
+            accountSwitcherViewModel.setBackdrop(backdrop)
+            val location = IntArray(2)
+            multiAccountComposeView.getLocationInWindow(location)
+            accountSwitcherViewModel.setOverlayOffset(
+                androidx.compose.ui.unit.IntOffset(location[0], location[1]),
+            )
+        }.onFailure { Timber.w(it, "Failed to snapshot window for glass backdrop") }
     }
 
     /**
@@ -1228,16 +1258,8 @@ class ManagerActivity : PasscodeActivity(), NavigationView.OnNavigationItemSelec
     fun showMultiAccountPanel() {
         if (isMultiAccountPanelVisible) return
         multiAccountComposeView.postDelayed({
-            runCatching {
-                val decorView = window.decorView
-                val backdrop = Bitmap.createBitmap(
-                    decorView.width.coerceAtLeast(1),
-                    decorView.height.coerceAtLeast(1),
-                    Bitmap.Config.ARGB_8888,
-                )
-                decorView.draw(Canvas(backdrop))
-                accountSwitcherViewModel.setBackdrop(backdrop)
-            }.onFailure { Timber.w(it, "Failed to snapshot window for glass backdrop") }
+            snapshotForGlassBackdrop()
+            accountSwitcherViewModel.setExpanded(true)
             isMultiAccountPanelVisible = true
             multiAccountComposeView.isVisible = true
         }, MULTI_ACCOUNT_SNAPSHOT_DELAY_MS)
@@ -1246,6 +1268,7 @@ class ManagerActivity : PasscodeActivity(), NavigationView.OnNavigationItemSelec
     private fun hideMultiAccountPanel() {
         isMultiAccountPanelVisible = false
         multiAccountComposeView.isVisible = false
+        accountSwitcherViewModel.setExpanded(false)
         accountSwitcherViewModel.setBackdrop(null)
     }
 

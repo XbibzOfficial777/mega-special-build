@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.unit.IntOffset
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,13 +27,21 @@ import timber.log.Timber
 import javax.inject.Inject
 
 /**
- * UI state of the multi-account switcher panel.
+ * UI state of the multi-account switcher overlay.
  */
 data class MultiAccountUiState(
     val isSwitching: Boolean = false,
     val isDeleteMode: Boolean = false,
     val selectedEmails: Set<String> = emptySet(),
     val backdrop: Bitmap? = null,
+    /** True when the full switcher panel is open; false = only the floating bubble. */
+    val isExpanded: Boolean = false,
+    /**
+     * Offset of the host ComposeView inside the window, in pixels. The glass backdrop
+     * snapshot covers the whole window, so it must be shifted by this amount to line
+     * up with the overlay content.
+     */
+    val overlayOffset: IntOffset = IntOffset.Zero,
 )
 
 /**
@@ -69,6 +78,21 @@ class AccountSwitcherViewModel @Inject constructor(
      */
     fun setBackdrop(bitmap: Bitmap?) {
         _state.update { it.copy(backdrop = bitmap) }
+    }
+
+    /**
+     * Offset of the overlay inside the window (see [MultiAccountUiState.overlayOffset]).
+     */
+    fun setOverlayOffset(offset: IntOffset) {
+        _state.update { it.copy(overlayOffset = offset) }
+    }
+
+    /**
+     * Opens (true) or collapses (false) the glass panel; collapsed state shows the
+     * draggable floating glass bubble.
+     */
+    fun setExpanded(expanded: Boolean) {
+        _state.update { it.copy(isExpanded = expanded) }
     }
 
     /**

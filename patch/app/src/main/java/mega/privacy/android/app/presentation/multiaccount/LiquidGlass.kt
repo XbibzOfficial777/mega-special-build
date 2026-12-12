@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -39,27 +40,33 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /*
  * Liquid Glass engine (Android port of the "liquid glass" technique popularised by
- * Kyant0/AndroidLiquidGlass, aka the `backdrop` library).
+ * Kyant0/AndroidLiquidGlass, aka the `backdrop` library; styling reference: the
+ * iOS 26 Liquid Glass design, https://kotlinlang.org/docs/multiplatform/ios-liquid-glass.html).
  *
  * The library itself cannot be used here directly because it requires Compose 1.10+ and
  * Kotlin 2.2+, while this app builds with Compose 1.7.x / Kotlin 2.1.0. This file recreates
  * the same effect stack with the APIs already available in this build:
  *
- *   1. A frozen backdrop of the activity is drawn behind the panel (see ManagerActivity:
- *      the whole window is rendered into a Bitmap via a software Canvas before the panel
- *      opens, then exposed here as an ImageBitmap).
- *   2. The region of the backdrop under the panel is recorded into a GraphicsLayer.
- *   3. A RenderEffect is applied to that layer:
+ *   1. A frozen backdrop of the whole window is drawn behind the overlay (see
+ *      ManagerActivity: the decor view is rendered into a Bitmap via a software Canvas
+ *      before the panel opens, then exposed here as an ImageBitmap).
+ *   2. The region of the backdrop under the glass element is recorded into a
+ *      GraphicsLayer, shifted by [overlayOffset] so the pixels line up 1:1 with the
+ *      real content behind the glass.
+ *   3. A RenderEffect is applied to that layer, wrapped in runCatching so a picky
+ *      GPU driver can never crash the app:
  *        - API 33+: AGSL RuntimeShader doing lens refraction + chromatic aberration +
- *          fresnel edge glow, chained after a gaussian blur.
+ *          fresnel edge glow, chained after a gaussian blur. Any failure falls back
+ *          to blur only.
  *        - API 31..32: gaussian blur only (RenderEffect.createBlurEffect).
- *        - API <31: translucent frosted overlay only.
+ *        - API <31 or any failure: translucent frosted surface only.
  *   4. A specular surface is drawn on top (vertical sheen + inner highlight border),
  *      which completes the "liquid glass" look.
  */
@@ -108,46 +115,54 @@ half4 main(float2 p) {
 """
 
 /**
- * Renders the given [backdrop] snapshot as a full screen image behind the panel content.
- * The snapshot must cover the whole window (captured from the decor view) so the glass
- * panel can sample exactly the pixels that sit behind it.
+ * Renders the given [backdrop] snapshot aligned with the window: the bitmap covers the
+ * whole window, so inside the overlay it must be shifted by [-offset] to sit exactly
+ * behind the real content. If the host offset is unknown (zero), the bitmap is drawn
+ * centered-ish from the overlay origin, which is still visually acceptable.
  */
 @Composable
 fun GlassBackdropLayer(
     backdrop: ImageBitmap?,
+    offset: IntOffset = IntOffset.Zero,
     modifier: Modifier = Modifier,
 ) {
     if (backdrop == null) return
     Image(
         bitmap = backdrop,
         contentDescription = null,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .offset { IntOffset(-offset.x, -offset.y) },
     )
 }
 
 /**
- * A liquid glass panel: samples the region of [backdrop] that sits behind the panel,
- * applies blur + lens refraction, and draws a specular surface on top.
+ * A liquid glass surface: samples the region of [backdrop] that sits behind the glass,
+ * applies blur + lens refraction, and draws a specular surface on top. Hosted inside a
+ * [Column] so it can back both the switcher panel and the floating bubble.
  *
  * @param backdrop full window snapshot as [ImageBitmap], or null for the frosted fallback.
- * @param cornerRadius corner radius of the panel.
+ * @param windowOffset offset of the hosting overlay inside the window, in pixels.
+ * @param cornerRadius corner radius of the glass.
  * @param isDark whether the app is in dark mode (adjusts the sheen).
- * @param content panel content (a [Column] scope).
+ * @param content glass content (a [Column] scope).
  */
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
     backdrop: ImageBitmap?,
+    windowOffset: IntOffset = IntOffset.Zero,
     cornerRadius: Dp = LiquidGlassCornerRadius,
     blurRadius: Dp = LiquidGlassBlurRadius,
     isDark: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val panelBoundsState = remember { androidx.compose.runtime.mutableStateOf(Rect.Zero) }
+    val panelBoundsState = remember { mutableStateOf(Rect.Zero) }
     val glassLayer = rememberGraphicsLayer()
     val cornerRadiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
     val blurPx = with(LocalDensity.current) { blurRadius.toPx() }
     val currentBackdrop = rememberUpdatedState(backdrop)
+    val currentWindowOffset = rememberUpdatedState(windowOffset)
 
     Column(
         modifier = modifier
@@ -157,6 +172,7 @@ fun GlassPanel(
                 layer = glassLayer,
                 backdrop = currentBackdrop.value,
                 panelBounds = panelBoundsState.value,
+                windowOffset = currentWindowOffset.value,
                 cornerRadiusPx = cornerRadiusPx,
                 blurPx = blurPx,
                 isDark = isDark,
@@ -166,8 +182,8 @@ fun GlassPanel(
 }
 
 /**
- * Full screen glass overlay container used while switching accounts: dims the frozen
- * backdrop and hosts a centered glass chip with the given content.
+ * Full screen glass overlay container: dims the frozen backdrop and hosts content
+ * (the switcher panel or the floating bubble).
  */
 @Composable
 fun GlassDimOverlay(
@@ -200,6 +216,7 @@ private fun Modifier.drawGlass(
     layer: GraphicsLayer,
     backdrop: ImageBitmap?,
     panelBounds: Rect,
+    windowOffset: IntOffset,
     cornerRadiusPx: Float,
     blurPx: Float,
     isDark: Boolean,
@@ -207,12 +224,12 @@ private fun Modifier.drawGlass(
     val bmp = backdrop
     if (bmp == null) {
         // Frosted fallback: translucent surface only.
-        drawGlassSurface(isDark)
+        drawGlassSurface(isDark, cornerRadiusPx)
         return@drawBehind
     }
 
-    val srcOffsetX = panelBounds.left.roundToInt().coerceAtLeast(0)
-    val srcOffsetY = panelBounds.top.roundToInt().coerceAtLeast(0)
+    val srcOffsetX = (panelBounds.left.roundToInt() + windowOffset.x).coerceAtLeast(0)
+    val srcOffsetY = (panelBounds.top.roundToInt() + windowOffset.y).coerceAtLeast(0)
     val srcW = size.width.roundToInt().coerceAtLeast(1)
     val srcH = size.height.roundToInt().coerceAtLeast(1)
     val bitmapW = bmp.width
@@ -220,7 +237,7 @@ private fun Modifier.drawGlass(
     val clampedW = minOf(srcW, (bitmapW - srcOffsetX).coerceAtLeast(1))
     val clampedH = minOf(srcH, (bitmapH - srcOffsetY).coerceAtLeast(1))
 
-    // Record the region of the snapshot under this panel into its own layer.
+    // Record the region of the snapshot under this glass into its own layer.
     layer.record(
         size = IntSize(clampedW, clampedH),
         density = this,
@@ -228,9 +245,9 @@ private fun Modifier.drawGlass(
     ) {
         drawImage(
             image = bmp,
-            srcOffset = androidx.compose.ui.unit.IntOffset(srcOffsetX, srcOffsetY),
+            srcOffset = IntOffset(srcOffsetX, srcOffsetY),
             srcSize = IntSize(clampedW, clampedH),
-            dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
+            dstOffset = IntOffset.Zero,
             dstSize = IntSize(clampedW, clampedH),
         )
     }
@@ -239,7 +256,7 @@ private fun Modifier.drawGlass(
 
     clipGlassShape(cornerRadiusPx) {
         drawLayer(layer)
-        drawGlassSurface(isDark)
+        drawGlassSurface(isDark, cornerRadiusPx)
     }
 }
 
@@ -259,7 +276,7 @@ private fun DrawScope.clipGlassShape(cornerRadiusPx: Float, block: DrawScope.() 
  * Specular surface: subtle vertical sheen plus an inner highlight border that catches
  * the light at the top edge - the finishing touch of the liquid glass look.
  */
-private fun DrawScope.drawGlassSurface(isDark: Boolean) {
+private fun DrawScope.drawGlassSurface(isDark: Boolean, cornerRadiusPx: Float) {
     val topAlpha = if (isDark) 0.14f else 0.20f
     val bottomAlpha = if (isDark) 0.05f else 0.08f
     drawRect(
@@ -272,7 +289,7 @@ private fun DrawScope.drawGlassSurface(isDark: Boolean) {
     )
     val stroke = 1.2.dp.toPx()
     val inset = stroke / 2f
-    val corner = 26.dp.toPx() - inset
+    val corner = (cornerRadiusPx - stroke / 2f).coerceAtLeast(0f)
     drawRoundRect(
         brush = Brush.verticalGradient(
             colors = listOf(
@@ -290,7 +307,8 @@ private fun DrawScope.drawGlassSurface(isDark: Boolean) {
 
 /**
  * Builds the RenderEffect stack for the glass layer:
- *  - API 33+: blur chained into the AGSL lens shader.
+ *  - API 33+: blur chained into the AGSL lens shader; any shader/driver failure
+ *    silently falls back to blur only.
  *  - API 31..32: blur only.
  *  - below: null (plain sampled backdrop, the surface overlay still gives a glass feel).
  */
@@ -307,11 +325,22 @@ private fun buildGlassRenderEffect(
         return blurEffect.asComposeRenderEffect()
     }
 
-    val shader = android.graphics.RuntimeShader(LENS_SHADER_SRC)
-    shader.setFloatUniform("uResolution", widthPx, heightPx)
-    shader.setFloatUniform("uStrength", 0.055f)
-    val lensEffect = RenderEffect.createRuntimeShaderEffect(shader, "uContent")
-    return RenderEffect.createChainEffect(lensEffect, blurEffect).asComposeRenderEffect()
+    // The AGSL shader is compiled when the RuntimeShader is constructed; a buggy GPU
+    // driver or a rejected program must never take the app down -> hard guard.
+    return runCatching {
+        val shader = android.graphics.RuntimeShader(LENS_SHADER_SRC)
+        shader.setFloatUniform("uResolution", widthPx, heightPx)
+        shader.setFloatUniform("uStrength", 0.055f)
+        val lensEffect = RenderEffect.createRuntimeShaderEffect(shader, "uContent")
+        RenderEffect.createChainEffect(lensEffect, blurEffect).asComposeRenderEffect()
+    }.getOrElse { failure ->
+        android.util.Log.w(
+            "LiquidGlass",
+            "AGSL lens effect unavailable, falling back to blur only",
+            failure,
+        )
+        blurEffect.asComposeRenderEffect()
+    }
 }
 
 /**

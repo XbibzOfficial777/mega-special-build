@@ -1,4 +1,4 @@
-name: Build MEGA Special APK (Multi Account + Liquid Glass)
+name: Build + Test + Release MEGA Special APK (Multi Account + Liquid Glass)
 
 on:
   push:
@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   build:
+    name: Build APK (gms debug)
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -58,21 +59,66 @@ jobs:
           cp "$APK" mega-special-v15.7-multiaccount-liquidglass.apk
           ls -lh *.apk
 
-      - name: Upload APK to tmpfiles.org (only if <= 100MB)
-        continue-on-error: true
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug
+          path: mega-special-v15.7-multiaccount-liquidglass.apk
+          retention-days: 7
+
+  smoke-test:
+    name: Smoke test on KVM emulator (API 34)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout driver repo (test scripts)
+        uses: actions/checkout@v4
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-debug
+          path: .
+
+      - name: Check KVM availability
         run: |
-          APK="mega-special-v15.7-multiaccount-liquidglass.apk"
-          SIZE=$(stat -c%s "$APK")
-          if [ "$SIZE" -le 104857600 ]; then
-            RESP=$(curl -s -F "file=@${APK}" https://tmpfiles.org/api/v1/upload)
-            echo "tmpfiles response: $RESP"
-            URL=$(echo "$RESP" | jq -r '.data.url // empty' | sed 's|tmpfiles.org/|tmpfiles.org/dl/|')
-            if [ -n "$URL" ]; then
-              echo "TMPFILES_URL=$URL" >> "$GITHUB_ENV"
-            fi
-          else
-            echo "APK is $SIZE bytes (>100MB tmpfiles limit); use the GitHub Release asset instead."
-          fi
+          ls -la /dev/kvm
+
+      - name: Run emulator smoke test (launch, bubble drag, glass panel, monkey)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none -memory 4096
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: bash scripts/emulator_smoke.sh "$PWD/mega-special-v15.7-multiaccount-liquidglass.apk"
+
+      - name: Upload smoke test artifacts (screenshots + logcat + summary)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-artifacts
+          path: smoke-artifacts/
+          retention-days: 14
+
+  release:
+    name: Release APK (only if smoke test passed)
+    needs: [ build, smoke-test ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout driver repo
+        uses: actions/checkout@v4
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-debug
+          path: .
 
       - name: Create GitHub Release with APK
         id: release
@@ -83,7 +129,7 @@ jobs:
           gh release create "$TAG" "mega-special-v15.7-multiaccount-liquidglass.apk" \
             --repo "$GITHUB_REPOSITORY" \
             --title "MEGA Special Build v15.7 — Multi Account + Liquid Glass" \
-            --notes "APK debug (gms) of meganz/android task/special-build-v15.7 with: unlimited multi-account (add / switch / batch delete) + Liquid Glass UI. See README.md and AGENTS.md in this repo for details."
+            --notes "APK debug (gms) of meganz/android task/special-build-v15.7 with: unlimited multi-account (add / switch / batch delete) + draggable Liquid Glass bubble (iOS style). Build passed the KVM emulator smoke test (launch, bubble drag, glass panel, monkey)."
           echo "RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_ENV"
 
       - name: Report download links (create issue)
@@ -92,15 +138,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          BODY="Build APK selesai. Link unduh:"
-          BODY+=$'\n\n'
-          BODY+="- **GitHub Release (permanen):** ${RELEASE_URL}"
-          if [ -n "${TMPFILES_URL:-}" ]; then
-            BODY+=$'\n'"- **tmpfiles.org (kedaluwarsa ±60 menit):** ${TMPFILES_URL}"
-          else
-            BODY+=$'\n'"- tmpfiles.org dilewati (APK > 100MB). Pakai asset di Release."
-          fi
+          BODY="Build + smoke test (emulator KVM) SELESAI. Link unduh:"
+          BODY+=$'\n\n'"- **GitHub Release (permanen):** ${RELEASE_URL}"
+          BODY+=$'\n'"- tmpfiles.org dilewati (APK > 100MB). Pakai asset di Release."
+          BODY+=$'\n'"- Hasil smoke test (screenshot + logcat): artifact \`smoke-artifacts\` di run ini."
           BODY+=$'\n\n'"_APK debug, flavor gms. Install: izinkan 'install unknown apps'._"
           gh issue create --repo "$REPO" \
-            --title "[BUILD OK] APK Multi Account + Liquid Glass — $(date -u '+%Y-%m-%d %H:%M UTC')" \
+            --title "[BUILD OK] APK Multi Account + Liquid Glass (tested) — $(date -u '+%Y-%m-%d %H:%M UTC')" \
             --body "$BODY"

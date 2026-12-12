@@ -1,0 +1,22 @@
+{
+  "managed": true,
+  "active": "alpha.test@megadev.id",
+  "accounts": [
+    {
+      "email": "alpha.test@megadev.id",
+      "first_name": "Alpha",
+      "last_name": "Tester",
+      "last_active": 1
+    },
+    {
+      "email": "beta.test@megadev.id",
+      "first_name": "Beta",
+      "last_active": 2
+    },
+    {
+      "email": "gamma.test@megadev.id",
+      "first_name": "Gamma",
+      "last_active": 3
+    }
+  ]
+}
