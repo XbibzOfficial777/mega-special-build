@@ -87,6 +87,11 @@ jobs:
           kvm-ok || true
           ls -la /dev/kvm
 
+      - name: Grant /dev/kvm access to the runner user
+        run: |
+          sudo chmod 666 /dev/kvm
+          ls -la /dev/kvm
+
       - name: Run emulator smoke test (launch, bubble drag, glass panel, monkey)
         uses: reactivecircus/android-emulator-runner@v2
         with:
